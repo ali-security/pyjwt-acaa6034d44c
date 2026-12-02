@@ -1,5 +1,6 @@
 import base64
 import binascii
+import re
 import struct
 
 from .compat import binary_type, bytes_from_int, text_type
@@ -111,3 +112,68 @@ def raw_to_der_signature(raw_sig, curve):
     s = bytes_to_number(raw_sig[num_bytes:])
 
     return encode_dss_signature(r, s)
+
+
+# Based on https://github.com/hynek/pem/blob/7ad94db26b0bc21d10953f5dbad3acfdfacf57aa/src/pem/_core.py#L224-L252
+_PEMS = set([
+    b'CERTIFICATE',
+    b'TRUSTED CERTIFICATE',
+    b'PRIVATE KEY',
+    b'PUBLIC KEY',
+    b'ENCRYPTED PRIVATE KEY',
+    b'OPENSSH PRIVATE KEY',
+    b'DSA PRIVATE KEY',
+    b'RSA PRIVATE KEY',
+    b'RSA PUBLIC KEY',
+    b'EC PRIVATE KEY',
+    b'DH PARAMETERS',
+    b'NEW CERTIFICATE REQUEST',
+    b'CERTIFICATE REQUEST',
+    b'SSH2 PUBLIC KEY',
+    b'SSH2 ENCRYPTED PRIVATE KEY',
+    b'X509 CRL',
+])
+
+# Accept PEM formatting variants that the cryptography loader accepts, while
+# retaining the explicit asymmetric-key marker check.
+_PEM_MARKER_RE = re.compile(
+    b'(?=(----[- ](BEGIN|END) (' + b'|'.join(_PEMS) + b')[- ]----))'
+)
+
+
+def is_pem_format(key):
+    begin_markers = {}
+    for marker in _PEM_MARKER_RE.finditer(key):
+        marker_type, label = marker.group(2), marker.group(3)
+        if marker_type == b'BEGIN':
+            begin_markers[label] = marker.start(1) + len(marker.group(1))
+        elif label in begin_markers and begin_markers[label] < marker.start(1):
+            return True
+    return False
+
+
+# Based on https://github.com/pyca/cryptography/blob/bcb70852d577b3f490f015378c75cba74986297b
+#   /src/cryptography/hazmat/primitives/serialization/ssh.py#L40-L46
+_CERT_SUFFIX = b'-cert-v01@openssh.com'
+_SSH_PUBKEY_RC = re.compile(br'\A(\S+)[ \t]+(\S+)')
+_SSH_KEY_FORMATS = [
+    b'ssh-ed25519',
+    b'ssh-rsa',
+    b'ssh-dss',
+    b'ecdsa-sha2-nistp256',
+    b'ecdsa-sha2-nistp384',
+    b'ecdsa-sha2-nistp521',
+]
+
+
+def is_ssh_key(key):
+    if any(string_value in key for string_value in _SSH_KEY_FORMATS):
+        return True
+
+    ssh_pubkey_match = _SSH_PUBKEY_RC.match(key)
+    if ssh_pubkey_match:
+        key_type = ssh_pubkey_match.group(1)
+        if _CERT_SUFFIX == key_type[-len(_CERT_SUFFIX):]:
+            return True
+
+    return False

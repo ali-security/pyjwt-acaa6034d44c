@@ -104,6 +104,118 @@ class TestAlgorithms:
             with open(key_path('testkey_pkcs1.pub.pem'), 'r') as keyfile:
                 algo.prepare_key(keyfile.read())
 
+    def test_hmac_should_throw_exception_if_key_is_ecdsa_ssh_public_key(self):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+
+        with pytest.raises(InvalidKeyError):
+            with open(key_path('testkey_ec_ssh.pub'), 'r') as keyfile:
+                algo.prepare_key(keyfile.read())
+
+    def test_hmac_should_throw_exception_if_key_is_pem_ec_private_key(self):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+
+        with pytest.raises(InvalidKeyError):
+            with open(key_path('testkey_ec'), 'r') as keyfile:
+                algo.prepare_key(keyfile.read())
+
+    def test_hmac_should_throw_exception_if_key_is_pem_rsa_private_key(self):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+
+        with pytest.raises(InvalidKeyError):
+            with open(key_path('testkey_rsa'), 'r') as keyfile:
+                algo.prepare_key(keyfile.read())
+
+    @pytest.mark.parametrize('key', [
+        b'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPL1I9oiq+B8crkmuV4YViiUnhdLjCp3hvy1bNGuGfNL',
+        b'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJXMtkUkkoJ9'
+        b'kQP8QhpKO/TfuxcKC2a92dIo/xDY6MNl6VA8MChCpAJN0w1wvVPJ4qTJRnGO7A6V6dl8oRxDPkc=',
+        b'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQ=',
+        b'ssh-dss AAAAB3NzaC1kc3MAAACBAJ',
+        b'rsa-sha2-256-cert-v01@openssh.com AAAAIHJzYS1zaGEyLTI1Ni1jZXJ0LXYwMUBvcGVuc3NoLmNvbQ==',
+        u'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPL1I9oiq+B8crkmuV4YViiUnhdLjCp3hvy1bNGuGfNL',
+    ])
+    def test_hmac_should_throw_exception_if_key_is_any_ssh_key(self, key):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+
+        with pytest.raises(InvalidKeyError):
+            algo.prepare_key(key)
+
+    @pytest.mark.parametrize('key', [
+        b'-----BEGIN PRIVATE KEY-----\n'
+        b'MC4CAQAwBQYDK2VwBCIEIIbBhdo2ah7X32i50GOzrCr4acZTe6BezUdRIixjTAdL\n'
+        b'-----END PRIVATE KEY-----',
+        b'-----BEGIN PUBLIC KEY-----\r\n'
+        b'MCowBQYDK2VwAyEA8vUj2iKr4HxyuSa5XhhWKJSeF0uMKneG/LVs0a4Z80s=\r\n'
+        b'-----END PUBLIC KEY-----\r\n',
+        b'---- BEGIN SSH2 PUBLIC KEY ----\n'
+        b'Comment: "test key"\n'
+        b'AAAAC3NzaC1lZDI1NTE5AAAAIPL1I9oiq+B8crkmuV4YViiUnhdLjCp3hvy1bNGuGfNL\n'
+        b'---- END SSH2 PUBLIC KEY ----\n',
+        b'-----BEGIN TRUSTED CERTIFICATE-----\n'
+        b'MIIBszCCAVmgAwIBAgIJAP\n'
+        b'-----END TRUSTED CERTIFICATE-----\n',
+    ])
+    def test_hmac_should_throw_exception_if_key_is_any_pem(self, key):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+
+        with pytest.raises(InvalidKeyError):
+            algo.prepare_key(key)
+
+    @pytest.mark.parametrize('secret', [
+        b'my-hmac-secret',
+        b'-----BEGIN NOT A KEY----- just a secret',
+    ])
+    def test_hmac_prepare_key_accepts_non_key_secret(self, secret):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+
+        assert algo.prepare_key(secret) == secret
+
+    # testkey_rsa and testkey_ec carry labels outside the legacy
+    # invalid_strings list, so only the PEM marker scan can reject them.
+    @pytest.mark.parametrize('key_file', [
+        'testkey2_rsa.pub.pem',
+        'testkey_rsa',
+        'testkey_ec',
+    ])
+    @pytest.mark.parametrize('mutation', [
+        lambda key: key.replace(b'-----END', b'\t-----END'),
+        lambda key: key.replace(b'\n', b'\r'),
+        lambda key: key.replace(b'\n', b''),
+    ])
+    def test_hmac_should_reject_loader_accepted_pem_mutations(self, mutation, key_file):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+        with open(key_path(key_file), 'rb') as keyfile:
+            mutated_key = mutation(keyfile.read())
+
+        with pytest.raises(InvalidKeyError):
+            algo.prepare_key(mutated_key)
+
+    def test_hmac_should_accept_incomplete_pem_marker(self):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+        # The legacy invalid_strings check still rejects any key containing
+        # "-----BEGIN PUBLIC KEY-----", so use a label that only the PEM
+        # marker scan inspects. The repeated BEGIN lines with no END line are
+        # the GHSA-jwrc-g2q2-pq5p payload shape.
+        key = b'-----BEGIN PRIVATE KEY-----\n' * 10000
+
+        assert algo.prepare_key(key) == key
+
+    def test_hmac_should_reject_a_later_pem_block(self):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+        with open(key_path('testkey2_rsa.pub.pem'), 'rb') as keyfile:
+            key = b'-----BEGIN PUBLIC KEY-----' + keyfile.read()
+
+        with pytest.raises(InvalidKeyError):
+            algo.prepare_key(key)
+
+    def test_hmac_should_reject_a_pem_block_after_an_overlapping_end_marker(self):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+        with open(key_path('testkey2_rsa.pub.pem'), 'rb') as keyfile:
+            key = b'-----END CERTIFICATE' + keyfile.read()
+
+        with pytest.raises(InvalidKeyError):
+            algo.prepare_key(key)
+
     def test_hmac_jwk_should_parse_and_verify(self):
         algo = HMACAlgorithm(HMACAlgorithm.SHA256)
 
