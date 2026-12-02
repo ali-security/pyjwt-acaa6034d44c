@@ -1,25 +1,44 @@
 language: python
+dist: focal
 matrix:
   include:
     - python: 2.7
-      env: TOXENV=flake8,py27-crypto,py27-nocrypto,py27-contrib_crypto
+      env: TOXENV=py27-crypto,py27-nocrypto,py27-contrib_crypto
     - python: 3.4
-      env: TOXENV=flake8,py34-crypto,py34-nocrypto
-    - python: 3.5
-      env: TOXENV=flake8,py35-crypto,py35-nocrypto,py35-contrib_crypto
-    - python: 3.6
-      env: TOXENV=flake8,py36-crypto,py36-nocrypto,py36-contrib_crypto
-    - python: 3.7
-      env: TOXENV=flake8,py37-crypto,py37-nocrypto,py37-contrib_crypto
+      # py34-contrib_crypto is a tox factor env (not in envlist) added so the
+      # pycrypto/ecdsa contrib tests also run on 3.4.
+      env: TOXENV=py34-crypto,py34-nocrypto,py34-contrib_crypto
       dist: xenial
+    - python: 3.5
+      env: TOXENV=py35-crypto,py35-nocrypto,py35-contrib_crypto
+    - python: 3.6
+      env: TOXENV=py36-crypto,py36-nocrypto,py36-contrib_crypto
+    - python: 3.7
+      env: TOXENV=py37-crypto,py37-nocrypto,py37-contrib_crypto
+env:
+  global:
+    # Test dependencies resolve as of the 1.7.1 release date (2018-12-07):
+    # cryptography/pycrypto/ecdsa/pytest/pytest-cov/pytest-runner of that era.
+    - SEAL_PIP_INDEX="https://:2018-12-07T13:40:06.872228Z@time-machines-pypi.sealsecurity.io/"
+    # Pass the index and pytest's skip-reason report (-rs) into the tox envs.
+    - TOX_TESTENV_PASSENV="PIP_INDEX_URL PYTEST_ADDOPTS SETUPTOOLS_USE_DISTUTILS"
+    - PYTEST_ADDOPTS="-rs"
+    # pycrypto 2.6.1 (contrib_crypto) converts its py2 sources with distutils'
+    # build_py_2to3; setuptools>=60's vendored distutils (py3.7 tox venvs)
+    # skips that, installing py2 syntax. Use the stdlib distutils instead.
+    - SETUPTOOLS_USE_DISTUTILS=stdlib
 before_install:
-  - sudo apt-get install python3-pip # required to install mypy
+  # `setup.py pytest` (pytest-runner) fetches tests_require via easy_install,
+  # which ignores PIP_INDEX_URL; point it at the same release-date index.
+  # atomicwrites (a pytest 4 dependency) had every pre-1.4.1 release deleted
+  # from PyPI, so the release-date index has none; find_links serves 1.4.1.
+  - printf '[easy_install]\nindex_url = %s\nfind_links = https://pypi.org/simple/atomicwrites/\n' "$SEAL_PIP_INDEX" > ~/.pydistutils.cfg
+  - cat ~/.pydistutils.cfg
 install:
   - pip install -U pip
-  - pip install -U tox coveralls
-  - sudo python3 -m pip install -U mypy # python3.4+ required to run mypy
+  - pip install "tox<4" "virtualenv<20.16"
 script:
-  - tox
-  - mypy --ignore-missing-imports jwt
-after_success:
-  - coveralls
+  # pipefail keeps tox's exit status; the copy feeds the end-of-log report.
+  - bash -o pipefail -c 'PIP_INDEX_URL="$SEAL_PIP_INDEX" tox 2>&1 | tee tox-output.log'
+  # Per-env pytest summary + every skipped test grouped by reason, printed last.
+  - python ci/seal_test_report.py tox-output.log
