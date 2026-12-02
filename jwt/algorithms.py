@@ -1,9 +1,10 @@
+import codecs
 import hashlib
 import hmac
 import json
 
 
-from .compat import constant_time_compare, string_types
+from .compat import PY3, constant_time_compare, string_types
 from .exceptions import InvalidKeyError
 from .utils import (
     base64url_decode, base64url_encode, der_to_raw_signature,
@@ -35,6 +36,45 @@ except ImportError:
 
 requires_cryptography = set(['RS256', 'RS384', 'RS512', 'ES256', 'ES384',
                              'ES521', 'ES512', 'PS256', 'PS384', 'PS512'])
+
+# Error handler used to decode a candidate HMAC key as JSON text, matching
+# json.loads(bytes) on Python 3. Python 2 has no 'surrogatepass' handler.
+_JSON_DECODE_ERRORS = 'surrogatepass' if PY3 else 'replace'
+
+
+def _detect_json_encoding(b):
+    """
+    Returns the encoding of a JSON document given as bytes, using the same
+    rules as json.detect_encoding() (Python 3.6+): a UTF-8/16/32 BOM, or the
+    pattern of null bytes in the first characters.
+    """
+    if b.startswith((codecs.BOM_UTF32_BE, codecs.BOM_UTF32_LE)):
+        return 'utf-32'
+    if b.startswith((codecs.BOM_UTF16_BE, codecs.BOM_UTF16_LE)):
+        return 'utf-16'
+    if b.startswith(codecs.BOM_UTF8):
+        return 'utf-8-sig'
+
+    head = bytearray(b[:4])
+    if len(head) >= 4:
+        if not head[0]:
+            # 00 00 -- -- - utf-32-be
+            # 00 XX -- -- - utf-16-be
+            return 'utf-16-be' if head[1] else 'utf-32-be'
+        if not head[1]:
+            # XX 00 00 00 - utf-32-le
+            # XX 00 00 XX - utf-16-le
+            # XX 00 XX -- - utf-16-le
+            return 'utf-16-le' if head[2] or head[3] else 'utf-32-le'
+    elif len(head) == 2:
+        if not head[0]:
+            # 00 XX - utf-16-be
+            return 'utf-16-be'
+        if not head[1]:
+            # XX 00 - utf-16-le
+            return 'utf-16-le'
+    # default
+    return 'utf-8'
 
 
 def get_default_algorithms():
@@ -173,6 +213,78 @@ class HMACAlgorithm(Algorithm):
             raise InvalidKeyError(
                 'The specified key is an asymmetric key or x509 certificate and'
                 ' should not be used as an HMAC secret.')
+
+        # Defense against algorithm-confusion attacks: an attacker with
+        # control over the token header can force this code path by setting
+        # alg=HS*, and HMACAlgorithm is the only algorithm that accepts
+        # arbitrary bytes as a valid secret. Other algorithms reject
+        # non-key-shaped input naturally. Even a symmetric (kty=oct) JWK
+        # should be loaded via HMACAlgorithm.from_jwk rather than fed as raw
+        # JSON bytes (whose contents are not the secret material).
+        contains_jwk_member = False
+        decoded_key = u''
+        try:
+            decoded_key = key.decode(_detect_json_encoding(key),
+                                     _JSON_DECODE_ERRORS)
+            jwk_obj = json.loads(decoded_key, parse_int=lambda _: 0)
+        except RuntimeError:
+            # Nesting too deep for the json module (RecursionError on
+            # Python 3.5+, a plain RuntimeError on older interpreters):
+            # look for a "kty" member in the raw text instead.
+            stripped_key = decoded_key.lstrip(u'\ufeff \t\r\n')
+            has_jwk_member = False
+            index = 0
+            while index < len(decoded_key):
+                if decoded_key[index] != u'"':
+                    index += 1
+                    continue
+                end = index + 1
+                while end < len(decoded_key):
+                    if decoded_key[end] == u'\\':
+                        end += 2
+                    elif decoded_key[end] == u'"':
+                        break
+                    else:
+                        end += 1
+                if end >= len(decoded_key):
+                    break
+                next_index = end + 1
+                while (next_index < len(decoded_key) and
+                       decoded_key[next_index] in u' \t\r\n'):
+                    next_index += 1
+                if (next_index < len(decoded_key) and
+                        decoded_key[next_index] == u':'):
+                    try:
+                        has_jwk_member = json.loads(
+                            decoded_key[index:end + 1]) == u'kty'
+                    except ValueError:
+                        pass
+                    if has_jwk_member:
+                        break
+                index = end + 1
+            if stripped_key.startswith(u'{') or (
+                    stripped_key.startswith(u'[') and has_jwk_member):
+                contains_jwk_member = True
+            jwk_obj = None
+        except ValueError:
+            jwk_obj = None
+
+        objects_to_check = [jwk_obj]
+        while not contains_jwk_member and objects_to_check:
+            obj = objects_to_check.pop()
+            if isinstance(obj, dict):
+                if u'kty' in obj:
+                    contains_jwk_member = True
+                    break
+                objects_to_check.extend(obj.values())
+            elif isinstance(obj, list):
+                objects_to_check.extend(obj)
+
+        if contains_jwk_member:
+            raise InvalidKeyError(
+                'The specified key looks like a JWK and should not be used'
+                ' directly as an HMAC secret. Load it via'
+                ' HMACAlgorithm.from_jwk first.')
 
         return key
 

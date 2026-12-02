@@ -1,9 +1,15 @@
+import hashlib
+import hmac
+import json
+
 import jwt
 from jwt.exceptions import InvalidKeyError
+from jwt.utils import base64url_encode, force_bytes
 
 import pytest
 
 from .test_api_jws import has_crypto
+from .utils import key_path
 
 priv_key_bytes = b'''-----BEGIN PRIVATE KEY-----
 MC4CAQAwBQYDK2VwBCIEIIbBhdo2ah7X32i50GOzrCr4acZTe6BezUdRIixjTAdL
@@ -107,4 +113,30 @@ class TestAdvisory:
                 encoded_bad,
                 ssh_key_bytes,
                 algorithms=jwt.algorithms.get_default_algorithms()
+            )
+
+    @pytest.mark.parametrize('container', ['jwk', 'jwks'])
+    def test_hmac_jwk_key_confusion(self, container):
+        # CVE-2026-48526: a verifier configured with a public JWK / JWKS (as
+        # JSON text) must not accept an HS256 token forged by using that
+        # public JSON text as the HMAC secret.
+        with open(key_path('jwk_rsa_pub.json'), 'r') as keyfile:
+            public_key = keyfile.read()
+        if container == 'jwks':
+            public_key = json.dumps({'keys': [json.loads(public_key)]})
+
+        signing_input = b'.'.join([
+            base64url_encode(b'{"typ":"JWT","alg":"HS256"}'),
+            base64url_encode(b'{"sub":"attacker"}'),
+        ])
+        signature = hmac.new(
+            force_bytes(public_key), signing_input, hashlib.sha256
+        ).digest()
+        encoded_bad = b'.'.join([signing_input, base64url_encode(signature)])
+
+        with pytest.raises(InvalidKeyError, match='looks like a JWK'):
+            jwt.decode(
+                encoded_bad,
+                public_key,
+                algorithms=['HS256', 'RS256'],
             )
