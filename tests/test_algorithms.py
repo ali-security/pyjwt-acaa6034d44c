@@ -276,6 +276,12 @@ class TestAlgorithms:
             with pytest.raises(InvalidKeyError):
                 algo.from_jwk(keyfile.read())
 
+    def test_hmac_from_jwk_should_reject_empty_key(self):
+        algo = HMACAlgorithm(HMACAlgorithm.SHA256)
+
+        with pytest.raises(InvalidKeyError, match='must not be empty'):
+            algo.from_jwk(json.dumps({'kty': 'oct', 'k': ''}))
+
     @pytest.mark.parametrize('jwk_file', [
         'jwk_rsa_pub.json',
         'jwk_ec_pub.json',
