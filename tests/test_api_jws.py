@@ -8,7 +8,9 @@ from jwt.exceptions import (
     DecodeError, InvalidAlgorithmError, InvalidSignatureError,
     InvalidTokenError
 )
-from jwt.utils import base64url_decode, force_bytes, force_unicode
+from jwt.utils import (
+    base64url_decode, base64url_encode, force_bytes, force_unicode
+)
 
 import pytest
 
@@ -389,6 +391,16 @@ class TestJWS:
             jws.decode(example_jws, example_secret)
 
         assert 'Invalid header' in str(exc.value)
+
+    def test_decode_deeply_nested_header_throws_decode_error(self, jws):
+        nested_header = b'[' * 10000 + b']' * 10000
+        example_jws = '.'.join((
+            force_unicode(base64url_encode(nested_header)),
+            'eyJoZWxsbyI6ICJ3b3JsZCJ9',
+            'tvagLDLoaiJKxOKqpBXSEGy7SYSifZhjntgm9ctpyj8'))
+
+        with pytest.raises(DecodeError, match='Invalid header'):
+            jws.decode(example_jws, 'secret', algorithms=['HS256'])
 
     def test_decode_invalid_payload_padding(self, jws):
         example_jws = (

@@ -222,7 +222,9 @@ class PyJWS(object):
 
         try:
             header = json.loads(header_data.decode('utf-8'))
-        except ValueError as e:
+        except (ValueError, RuntimeError) as e:
+            # Nesting too deep for the json module raises RecursionError on
+            # Python 3.5+ and a plain RuntimeError on older interpreters.
             raise DecodeError('Invalid header string: %s' % e)
 
         if not isinstance(header, Mapping):
