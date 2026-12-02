@@ -17,6 +17,10 @@ from .exceptions import (
 )
 from .utils import base64url_decode, base64url_encode, force_bytes, merge_dict
 
+_BASE64URL_ALPHABET = (
+    b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+)
+
 
 class PyJWS(object):
     header_typ = 'JWT'
@@ -170,6 +174,36 @@ class PyJWS(object):
 
         return headers
 
+    @staticmethod
+    def _decode_base64url_segment(segment, name):
+        # Accept trailing '=' used by some issuers (e.g. AWS ALB). Still
+        # reject non-alphabet junk such as '!!!!' (GHSA-hxm8-2xgr-2p9m).
+        padding = 0
+        stripped = segment
+        while stripped.endswith(b'='):
+            stripped = stripped[:-1]
+            padding += 1
+            if padding > 2:
+                raise DecodeError('Invalid %s padding' % name)
+
+        if padding and len(segment) % 4 != 0:
+            raise DecodeError('Invalid %s padding' % name)
+
+        if len(stripped) % 4 == 1 or any(
+            character not in _BASE64URL_ALPHABET for character in stripped
+        ):
+            raise DecodeError('Invalid %s padding' % name)
+
+        try:
+            decoded = base64url_decode(stripped)
+        except (TypeError, binascii.Error):
+            raise DecodeError('Invalid %s padding' % name)
+
+        if base64url_encode(decoded) != stripped:
+            raise DecodeError('Invalid %s padding' % name)
+
+        return decoded
+
     def _load(self, jwt):
         if isinstance(jwt, text_type):
             jwt = jwt.encode('utf-8')
@@ -184,10 +218,7 @@ class PyJWS(object):
         except ValueError:
             raise DecodeError('Not enough segments')
 
-        try:
-            header_data = base64url_decode(header_segment)
-        except (TypeError, binascii.Error):
-            raise DecodeError('Invalid header padding')
+        header_data = self._decode_base64url_segment(header_segment, 'header')
 
         try:
             header = json.loads(header_data.decode('utf-8'))
@@ -197,15 +228,9 @@ class PyJWS(object):
         if not isinstance(header, Mapping):
             raise DecodeError('Invalid header string: must be a json object')
 
-        try:
-            payload = base64url_decode(payload_segment)
-        except (TypeError, binascii.Error):
-            raise DecodeError('Invalid payload padding')
+        payload = self._decode_base64url_segment(payload_segment, 'payload')
 
-        try:
-            signature = base64url_decode(crypto_segment)
-        except (TypeError, binascii.Error):
-            raise DecodeError('Invalid crypto padding')
+        signature = self._decode_base64url_segment(crypto_segment, 'crypto')
 
         return (payload, signing_input, header, signature)
 

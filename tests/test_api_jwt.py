@@ -191,6 +191,37 @@ class TestJWT:
 
         assert decoded_payload == example_payload
 
+    # 'Control' Elliptic Curve JWT created by another library.
+    # Used to test for regressions that could affect both
+    # encoding / decoding operations equally (causing tests
+    # to still pass).
+    @pytest.mark.skipif(not has_crypto, reason="Can't run without cryptography library")
+    @pytest.mark.parametrize(
+        'signature_padding', [b'', b'=='], ids=['compact', 'alb-padded']
+    )
+    def test_decodes_valid_es256_jwt(self, jwt, signature_padding):
+        example_payload = {'hello': 'world'}
+        # P-256 public key that signed the example token (upstream's
+        # tests/keys/testkey_ec.pub). This version's tests/keys/testkey_ec.pub
+        # is a P-521 key, which cannot verify an ES256 signature.
+        example_pubkey = (
+            '-----BEGIN PUBLIC KEY-----\n'
+            'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHzAcUWSlGBHcuf3y3RiNrWI+pE6+\n'
+            'dD2T7fIzg9t6wEe3YbTaRtaI6qKZh9AB+cBF2nYJPJywk+HADyufUKfRJA==\n'
+            '-----END PUBLIC KEY-----\n'
+        )
+        example_jwt = (
+            b'eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.'
+            b'eyJoZWxsbyI6IndvcmxkIn0.TORyNQab_MoXM7DvNKaTwbrJr4UY'
+            b'd2SsX8hhlnWelQFmPFSf_JzC2EbLnar92t-bXsDovzxp25ExazrVHkfPkQ'
+        )
+
+        # AWS ALB can include standard padding on its ES256 signature (#1209).
+        decoded_payload = jwt.decode(
+            example_jwt + signature_padding, example_pubkey, algorithms=['ES256']
+        )
+        assert decoded_payload == example_payload
+
     # 'Control' RSA JWT created by another library.
     # Used to test for regressions that could affect both
     # encoding / decoding operations equally (causing tests
