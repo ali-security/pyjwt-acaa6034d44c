@@ -12,9 +12,11 @@ from .utils import (
 )
 
 try:
+    from cryptography import x509
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.serialization import (
-        load_pem_private_key, load_pem_public_key, load_ssh_public_key
+        load_der_public_key, load_pem_private_key, load_pem_public_key,
+        load_ssh_public_key
     )
     from cryptography.hazmat.primitives.asymmetric.rsa import (
         RSAPrivateKey, RSAPublicKey, RSAPrivateNumbers, RSAPublicNumbers,
@@ -25,7 +27,7 @@ try:
     )
     from cryptography.hazmat.primitives.asymmetric import ec, padding
     from cryptography.hazmat.backends import default_backend
-    from cryptography.exceptions import InvalidSignature
+    from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 
     has_crypto = True
 except ImportError:
@@ -136,6 +138,25 @@ class HMACAlgorithm(Algorithm):
     def __init__(self, hash_alg):
         self.hash_alg = hash_alg
 
+    @staticmethod
+    def _is_der_key(key):
+        if not has_crypto:
+            return False
+
+        try:
+            load_der_public_key(key, backend=default_backend())
+        except (TypeError, ValueError, UnsupportedAlgorithm):
+            pass
+        else:
+            return True
+
+        try:
+            x509.load_der_x509_certificate(key, default_backend())
+        except (TypeError, ValueError, UnsupportedAlgorithm):
+            return False
+        else:
+            return True
+
     def prepare_key(self, key):
         key = force_bytes(key)
 
@@ -147,7 +168,8 @@ class HMACAlgorithm(Algorithm):
         ]
 
         if (any([string_value in key for string_value in invalid_strings]) or
-                is_pem_format(key) or is_ssh_key(key)):
+                is_pem_format(key) or is_ssh_key(key) or
+                self._is_der_key(key)):
             raise InvalidKeyError(
                 'The specified key is an asymmetric key or x509 certificate and'
                 ' should not be used as an HMAC secret.')
